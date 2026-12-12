@@ -1,0 +1,3 @@
+[submodule "upstream/FEX"]
+	path = upstream/FEX
+	url = https://github.com/FEX-Emu/FEX.git

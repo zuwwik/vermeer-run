@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+project(VermeerRun LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(vermeer-run-qt main.cpp)
+target_compile_features(vermeer-run-qt PRIVATE cxx_std_20)
+target_compile_options(vermeer-run-qt PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(vermeer-run-qt PRIVATE Qt6::Widgets)

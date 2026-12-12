@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Run x86 Linux software, Steam, and Windows games on Vermeer."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+
+
+HOME = Path.home()
+DATA = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
+BASE = DATA / "vermeer-play"
+STEAM_HOME = DATA / "Steam"
+STEAM = STEAM_HOME / "steamrtarm64/steam"
+FEX_PACKAGE = BASE / "fex"
+FEX = FEX_PACKAGE / "usr/bin/FEX"
+GUEST = BASE / "guest"
+UMU = BASE / "umu/umu/umu-run"
+PROTON_DIR = STEAM_HOME / "compatibilitytools.d"
+PROVIDERS = {
+    "ge": "GloriousEggroll/proton-ge-custom",
+    "cachy": "CachyOS/proton-cachyos",
+}
+
+
+def machine(path):
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(20)
+    except OSError:
+        return None
+    if len(header) != 20 or not header.startswith(b"\x7fELF") or header[5] != 1:
+        return None
+    return int.from_bytes(header[18:20], "little")
+
+
+def require(path, description):
+    if not path.is_file():
+        raise SystemExit(f"{description}: {path}")
+    return str(path)
+
+
+def graphics_environment():
+    env = dict(os.environ)
+    provider = GUEST / "graphics_provider.json"
+    if provider.is_file():
+        env.setdefault("STEAM_COMPAT_GRAPHICS_PROVIDER", str(provider))
+    return env
+
+
+def run_fex(args):
+    executable = Path(args.program).expanduser().resolve()
+    if machine(executable) not in (3, 62):
+        raise SystemExit(f"Expected a Linux x86 or x86-64 ELF: {executable}")
+    if not (GUEST / "usr/lib").is_dir():
+        raise SystemExit(f"FEX guest filesystem is still missing: {GUEST}")
+    env = dict(os.environ)
+    env.update(
+        PATH=str(FEX.parent) + os.pathsep + env.get("PATH", os.defpath),
+        FEX_ROOTFS=str(GUEST),
+        FEX_APP_CONFIG_LOCATION=str(BASE / "fex-config") + "/",
+        FEX_THUNKHOSTLIBS=str(FEX_PACKAGE / "usr/lib/aarch64-linux-gnu/fex-emu/HostThunks"),
+        FEX_THUNKGUESTLIBS=str(FEX_PACKAGE / "usr/share/fex-emu/GuestThunks"),
+        FEX_THUNKCONFIG=str(BASE / "fex-config/graphics.json"),
+    )
+    if args.extract_appimage:
+        env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
+    if args.software:
+        env["FEX_THUNKCONFIG"] = str(BASE / "fex-config/software.json")
+    launch = require(FEX, "Install FEX first")
+    os.execve(launch, [launch, str(executable), *args.arguments], env)
+
+
+def run_steam(arguments):
+    launch = require(STEAM, "The ARM64 Steam client is still missing")
+    os.execve(launch, [launch, *arguments], graphics_environment())
+
+
+def supported_runner(path):
+    if not (path / "proton").is_file():
+        return False
+    return any(
+        machine(path / folder / "wine") == 183
+        for folder in ("files/bin-arm64", "files/bin", "dist/bin")
+    )
+
+
+def runners():
+    found = {}
+    folders = (PROTON_DIR, STEAM_HOME / "steamapps/common")
+    for parent in folders:
+        if parent.is_dir():
+            for entry in sorted(parent.iterdir(), reverse=True):
+                if supported_runner(entry):
+                    found.setdefault(entry.name, entry)
+    return found
+
+
+def installed_runner(selection):
+    available = runners()
+    if selection is None:
+        if available:
+            return next(iter(available.values()))
+    else:
+        if selection in available:
+            return available[selection]
+        path = Path(selection).expanduser()
+        if path.is_absolute() and supported_runner(path):
+            return path
+    raise SystemExit("Select an installed ARM64 Proton with 'vermeer-play protons' or install one with 'vermeer-play proton-install ge'.")
+
+
+def run_windows(args):
+    executable = Path(args.exe).expanduser().resolve()
+    require(executable, "Windows program is missing")
+    choice = installed_runner(args.proton)
+    name = args.prefix or (re.sub(r"[^\w.-]+", "-", executable.stem).strip(".-") or "game")
+    if not re.fullmatch(r"[\w.-]+", name) or name in (".", ".."):
+        raise SystemExit("Use a short name for --prefix, without directory separators.")
+    prefix = BASE / "prefixes" / name
+    prefix.mkdir(parents=True, exist_ok=True)
+    launch = require(UMU, "Install UMU first")
+    env = graphics_environment()
+    env.update(WINEPREFIX=str(prefix), GAMEID="umu-default", PROTONPATH=str(choice))
+    os.chdir(executable.parent)
+    os.execve(launch, [launch, str(executable), *args.arguments], env)
+
+
+def proton_install(provider, version):
+    repository = PROVIDERS[provider]
+    if version and not re.fullmatch(r"[A-Za-z0-9_.-]+", version):
+        raise SystemExit("Invalid release tag")
+    endpoint = "tags/" + version if version else "latest"
+    url = f"https://api.github.com/repos/{repository}/releases/{endpoint}"
+    with urllib.request.urlopen(url, timeout=35) as response:
+        release = json.load(response)
+    matches = [
+        asset for asset in release["assets"]
+        if re.search(r"-(aarch64|arm64)\.tar\.(gz|xz|zst)$", asset["name"])
+    ]
+    if len(matches) != 1:
+        raise SystemExit(f"Release {release['tag_name']} does not contain a unique ARM64 Proton archive.")
+    asset = matches[0]
+    digest = asset.get("digest") or ""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise SystemExit("This release lacks a published SHA-256 checksum.")
+    PROTON_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".vermeer-proton-", dir=PROTON_DIR) as location:
+        staging = Path(location)
+        archive = staging / asset["name"]
+        subprocess.run(["curl", "-fL", "--retry", "2", "--max-time", "900",
+                        asset["browser_download_url"], "-o", str(archive)], check=True)
+        with archive.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest[7:]:
+                raise SystemExit("The downloaded archive failed SHA-256 verification.")
+        payload = staging / "payload"
+        payload.mkdir()
+        with tarfile.open(archive) as stream:
+            stream.extractall(payload, filter="data")
+        choices = [p for p in payload.iterdir() if supported_runner(p)]
+        if len(choices) != 1:
+            raise SystemExit("The archive does not contain a supported ARM64 Proton folder.")
+        source = choices[0]
+        target = PROTON_DIR / source.name
+        if target.exists() or target.is_symlink():
+            raise SystemExit(f"Already installed: {source.name}")
+        source.rename(target)
+    print(target)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("status", help="show installed components and native Vulkan")
+    linux = commands.add_parser("linux", help="run a Linux x86 or x86-64 executable")
+    linux.add_argument("--extract-appimage", action="store_true")
+    linux.add_argument("--software", action="store_true", help="disable graphics forwarding for this launch")
+    linux.add_argument("program")
+    linux.add_argument("arguments", nargs=argparse.REMAINDER)
+    commands.add_parser("steam", help="open native ARM64 Steam")
+    game = commands.add_parser("steam-game", help="run an installed Steam game")
+    game.add_argument("appid", type=int)
+    game.add_argument("arguments", nargs=argparse.REMAINDER)
+    windows = commands.add_parser("windows", help="run an exe via UMU and ARM64 Proton")
+    windows.add_argument("--proton", help="name from 'protons' or absolute directory")
+    windows.add_argument("--prefix", help="name of a separate Windows environment")
+    windows.add_argument("exe")
+    windows.add_argument("arguments", nargs=argparse.REMAINDER)
+    commands.add_parser("protons", help="list ARM64 Proton versions available for Windows apps")
+    install = commands.add_parser("proton-install", help="download an ARM64 Proton release")
+    install.add_argument("provider", choices=PROVIDERS)
+    install.add_argument("version", nargs="?", help="exact release tag, default is latest")
+    args = parser.parse_args()
+    match args.command:
+        case "linux":
+            run_fex(args)
+        case "steam":
+            run_steam([])
+        case "steam-game":
+            if args.appid <= 0:
+                parser.error("App ID must be positive")
+            run_steam(["-applaunch", str(args.appid), *args.arguments])
+        case "windows":
+            run_windows(args)
+        case "protons":
+            for name, path in runners().items():
+                print(f"{name}\t{path}")
+        case "proton-install":
+            proton_install(args.provider, args.version)
+        case "status":
+            for name, path in (("FEX", FEX), ("x86 guest", GUEST / "usr/lib"),
+                               ("Steam ARM64", STEAM), ("UMU", UMU)):
+                print(f"{name}: {'ready' if path.exists() else 'missing'}  {path}")
+            print(f"Proton ARM64: {', '.join(runners()) or 'none'}")
+            print(f"Page size: {os.sysconf('SC_PAGESIZE')}")
+        case None:
+            parser.print_help()
+
+
+if __name__ == "__main__":
+    main()
