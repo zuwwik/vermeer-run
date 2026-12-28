@@ -1,46 +1,46 @@
 # Vermeer Run
 
-Лаунчер Qt для запуска Linux x86 и Windows-программ на Xiaomi Vermeer под Gentoo ARM64. Он хранит отдельные префиксы и профили, запускает Windows Steam через Proton и позволяет выбирать разрешение, лимит FPS и параметры FEX для каждой игры.
+**English** · [Русский](README.ru.md) · [Українська](README.uk.md)
 
-## Установка на Vermeer
+Qt launcher for Xiaomi Vermeer running Gentoo ARM64. It runs x86 and x86-64 Linux apps through FEX and Windows apps and Steam through ARM64 Proton. The library saves launch settings for each game.
 
-Нужны Gentoo ARM64 с glibc, KDE Wayland с XWayland, рабочий Vulkan Turnip, systemd с пользовательской сессией, Python 3.14, Qt 6 Widgets, CMake и компилятор C++20. Для Windows-помощника нужен компилятор aarch64-w64-mingw32-clang из [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases). Gamescope нужен для полноэкранного режима с сохранением пропорций, а MangoHud нужен для отображения FPS. Для распаковки пакета FEX и гостевого образа нужны GNU ar, tar, zstd, squashfs-tools и xxHash.
+## Install
+
+The tested setup uses Gentoo ARM64 with glibc, Plasma on Wayland with XWayland, Turnip Vulkan and a systemd user session. The installer needs Python 3.14, Qt 6 Widgets, CMake 3.22+, a C++20 compiler and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases). Gamescope provides aspect-ratio-preserving fullscreen, and MangoHud shows FPS and frame times.
 
 ~~~sh
 git clone https://github.com/zuwwik/vermeer-run.git
 cd vermeer-run
 export PATH="$HOME/.local/bin:/path/to/llvm-mingw/bin:$PATH"
 ./install.sh
-vermeer-run --install-proton ge GE-Proton11-17
+vermeer-run --install-proton ge --proton-tag GE-Proton11-17
 vermeer-run --diagnose
 ~~~
 
-Можно передать полный путь к компилятору через VERMEER_WINDOWS_CC. Установщик собирает Qt GUI и Windows-помощник, проверяет SHA-256 релиза UMU 1.4.4, применяет две поправки для ARM64 и завершения сеанса, затем создаёт пункт **Vermeer Run** в меню KDE. Если архив UMU уже скачан, передай его путь первым аргументом в install.sh.
+`install.sh` builds the launcher and its Windows helper, verifies and installs UMU 1.4.4, and adds **Vermeer Run** to the application menu. Set `VERMEER_WINDOWS_CC` to the full path to `aarch64-w64-mingw32-clang` if needed. You can pass an already downloaded UMU archive as the first argument to `install.sh`.
 
-## FEX и гостевая система
+## FEX and the Linux guest
 
-На Vermeer проверен FEX **2612.1** для ARMv8.2 из официального PPA. Пакет распаковывается в пользовательский каталог. Для этой команды нужен чистый каталог FEX.
+Linux x86 apps need FEX and an x86-64 guest filesystem. The setup below uses FEX 2612.1 for ARMv8.2 and the [FEX Arch Linux image](https://rootfs.fex-emu.gg/). It needs `curl`, GNU `ar`, `tar`, `zstd`, `unsquashfs` and `xxhsum`. Run it from the repository. If FEX is already installed, move the existing `vermeer-play/fex` directory aside first.
 
 ~~~sh
 package=fex-emu-armv8.2_2612.1-1~j_arm64.deb
 curl -fLO "https://ppa.launchpadcontent.net/fex-emu/fex/ubuntu/pool/main/f/fex-emu-armv8.2/$package"
-printf '%s  %s\n' 1d96b03e057164d00e801e542475363c9aadb84d6f0c7aa9f591dd7877691582 "$package" | sha256sum -c
-./scripts/install-fex.sh "$package"
+printf '%s  %s\n' 1d96b03e057164d00e801e542475363c9aadb84d6f0c7aa9f591dd7877691582 "$package" |
+  sha256sum -c - && ./scripts/install-fex.sh "$package"
 ~~~
-
-Для Linux x86 нужен отдельный гостевой rootfs. На телефоне проверялся следующий образ Arch Linux из [каталога FEX](https://rootfs.fex-emu.gg/).
 
 ~~~sh
 curl -fL --retry 2 -o ArchLinux.sqsh \
   https://rootfs.fex-emu.gg/ArchLinux/2026-08-11/ArchLinux.sqsh
-test "$(xxhsum -H3 < ArchLinux.sqsh | awk '{print $NF}')" = 23350f949fc1413d
 play_data="${XDG_DATA_HOME:-$HOME/.local/share}/vermeer-play"
-mkdir -p "$play_data"
-unsquashfs -d "$play_data/guest" ArchLinux.sqsh
+test "$(xxhsum -H3 < ArchLinux.sqsh | awk '{print $NF}')" = 23350f949fc1413d &&
+  mkdir -p "$play_data" &&
+  unsquashfs -d "$play_data/guest" ArchLinux.sqsh
 vermeer-run "$play_data/guest/usr/bin/true"
 ~~~
 
-Подмодуль upstream/FEX закрепляет исходники FEX 2612.1. Для сборки из исходников установи зависимости по [инструкции FEX](https://wiki.fex-emu.com/index.php/Development:Setting_up_FEX) и собери проект на ARM64.
+To build the pinned FEX source on ARM64, install the dependencies in the [FEX build guide](https://wiki.fex-emu.com/index.php/Development:Setting_up_FEX). Use this in place of installing the package above.
 
 ~~~sh
 git submodule update --init --recursive
@@ -54,9 +54,9 @@ DESTDIR="$PWD/build/fex-stage" cmake --install build/fex
 ./scripts/install-fex.sh "$PWD/build/fex-stage"
 ~~~
 
-Сборка выше рассчитана на запуск Linux ELF с программным рендером при необходимости. Для проброса Vulkan и OpenGL через FEX используй готовый пакет либо собери HostThunks и GuestThunks по [инструкции upstream](https://wiki.fex-emu.com/index.php/Development:Setting_up_Library_Forwarding). Отдельный ARM64 Steam из vermeer-play требует собственной установки клиента. Vermeer Run использует Windows Steam, который загружается при первом запуске клиента.
+This build supports software rendering. For Vulkan or OpenGL forwarding, use the packaged FEX build or follow the [FEX library forwarding guide](https://wiki.fex-emu.com/index.php/Development:Setting_up_Library_Forwarding).
 
-## Использование
+## Launch
 
 ~~~sh
 vermeer-run
@@ -70,14 +70,8 @@ vermeer-run --win --proton GE-Proton11-17-aarch64 --win-version win7 ./legacy.ex
 vermeer-run --list-protons
 ~~~
 
-- **Библиотека** хранит ярлыки и параметры запуска. Двойное нажатие использует сохранённые параметры, а **Запустить…** открывает настройки этого запуска.
-- **Только Steam** открывает клиент с отдельным профилем. Для Steam-игры сначала войди в свой аккаунт и установи игру, затем добавь её Steam App ID в разделе **Настройки → Windows**.
-- **Полный экран с сохранением пропорций** использует Gamescope. Лаунчер поддерживает комплектную копию Gamescope и стандартную установку из PATH.
-- **Профиль FEX** меняется отдельно от настроек рендера и лимита FPS. Начни с Balanced. Проблемы совместимости можно проверить режимом Compatibility.
-- **NTSync** требует модуля ядра, доступного устройства /dev/ntsync и поддержки в выбранной сборке Proton. Проверка доступности есть в vermeer-run --diagnose.
+The first command opens the GUI. Steam downloads on its first launch. Sign in and install your game in Windows Steam before using its App ID. With `--steam` and an EXE, the client and the game share a Wine prefix. The ARM64 Steam option in `vermeer-play` uses a separate client installation.
 
-Лаунчер хранит префиксы и журналы в vermeer-run внутри XDG_DATA_HOME, по умолчанию в ~/.local/share. Гостевая система FEX лежит отдельно в vermeer-play. При обновлении самого лаунчера достаточно обновить checkout и снова выполнить ./install.sh.
+Start with the balanced FEX profile. Try `--profile compatibility` for a game that fails to start. Use `--resolution native` or specify a size such as `960x540`. NTSync needs a kernel driver, access to `/dev/ntsync` and a Proton build that supports it. Check with `vermeer-run --diagnose`.
 
-## Исходники
-
-В src находятся Qt GUI, команды Python и Windows-помощник на C. В config находятся общие настройки FEX и пример настройки NTSync для ядра. Исходники FEX доступны через подмодуль на условиях лицензии upstream. UMU, Proton, Steam и гостевой rootfs устанавливаются из соответствующих источников отдельно.
+Prefixes and logs are under `${XDG_DATA_HOME:-$HOME/.local/share}/vermeer-run`. FEX and the guest filesystem are under `vermeer-play` in the same data directory. To update the launcher, pull the repository and run `./install.sh` again.
